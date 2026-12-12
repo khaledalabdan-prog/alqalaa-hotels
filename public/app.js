@@ -454,15 +454,21 @@ async function viewSuppliers() {
       <td>${can('suppliers_toggle') ? `<button class="chip ${s.active ? 'on' : ''}" data-tg="${s.id}" aria-pressed="${s.active}" style="${s.active ? 'background:var(--okbg);color:var(--ok);border-color:var(--ok)' : 'background:var(--badbg);color:var(--bad);border-color:var(--bad)'}">${s.active ? 'مفعّلة · إيقاف' : 'موقوفة · تفعيل'}</button>` : (s.active ? '<span class="pill ok">مفعّلة</span>' : '<span class="pill bad">موقوفة</span>')}</td>
       <td>${can('suppliers_edit') ? `<button class="btn s g" data-ed="${s.id}">تعديل</button> <button class="btn s g" data-ts="${s.id}">اختبار الاتصال</button>${s.type !== 'mock' ? ` <button class="btn s g" data-sy="${s.id}">تحديث الفنادق</button>` : ''}` : ''}</td></tr>`).join('')}</tbody></table></div>
       <p class="muted">بيانات الربط (الرقم السري) تُحفظ مشفرة في السيرفر ولا تظهر مرة أخرى. قائمة فنادق Juniper تُحدّث مرة كل 15 يوماً على الأقل.</p></section>` : ''}
-    ${keys ? `<section class="card"><h2>ربط موقع السفريات (API)</h2><div class="tw"><table><thead><tr><th>الموقع</th><th>المفتاح</th><th>تاريخ الإنشاء</th><th>الحالة</th><th></th></tr></thead><tbody>
-      ${keys.map(k => `<tr><td>${esc(k.name)}</td><td dir="ltr">qh_live_••••${esc(k.key_tail)}</td><td>${esc(k.created_at)}</td><td>${k.active ? '<span class="pill ok">فعّال</span>' : '<span class="pill bad">موقوف</span>'}</td><td><button class="btn s g" data-kt="${k.id}">${k.active ? 'إيقاف' : 'تفعيل'}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">لا توجد مفاتيح</td></tr>'}</tbody></table></div>
-      <div class="row" style="margin-top:14px"><label class="f" style="flex:0 1 320px">اسم الموقع<input id="kn" value="alqalaatravels.net"></label><button class="btn" id="nk">إنشاء مفتاح جديد</button></div>
-      <pre dir="ltr" style="background:var(--bg);border-radius:12px;padding:14px;font-size:13px;overflow:auto;margin:14px 0 0">Header: X-API-Key: qh_live_...
-POST /api/v1/hotels/search   {city, checkin, checkout, rooms:[{adults, children:[ages]}], residence}
-POST /api/v1/hotels/rules    {token}            → final price + cancellation (valid 10 min)
-POST /api/v1/hotels/book     {quoteToken, guests:[{first,last}], customerName, customerPhone, customerEmail}
-GET  /api/v1/bookings/:ref
-POST /api/v1/bookings/:ref/cancel</pre><p class="muted">الموقع يرى سعر البيع النهائي فقط، ولا يعرف أي شركة وراء الحجز.</p></section>` : ''}`);
+    ${keys ? `<section class="card"><h2>ربط الأنظمة الخارجية (API)</h2><div class="tw"><table><thead><tr><th>الاسم</th><th>النوع</th><th>المفتاح</th><th>رابط الإشعار</th><th>آخر استخدام</th><th>آخر إشعار</th><th>الحالة</th><th></th></tr></thead><tbody>
+      ${keys.map(k => `<tr><td><b>${esc(k.name)}</b></td><td>${k.scope === 'read' ? '<span class="pill info">قراءة فقط · متابعة الحجوزات</span>' : '<span class="pill">بحث وحجز</span>'}</td><td dir="ltr">${k.scope === 'read' ? 'qh_read_' : 'qh_live_'}••••${esc(k.key_tail)}</td>
+        <td dir="ltr" style="white-space:normal;max-width:260px">${esc(k.webhook_url || '—')}</td><td>${esc(k.last_used || '—')}</td><td>${k.last_hook_at ? `${/^2/.test(k.last_hook_status || '') ? '<span class="pill ok">' : '<span class="pill bad">'}${esc(k.last_hook_status)}</span> <span class="muted">${esc(k.last_hook_at)}</span>` : '—'}</td>
+        <td>${k.active ? '<span class="pill ok">فعّال</span>' : '<span class="pill bad">موقوف</span>'}</td><td>${k.webhook_url ? `<button class="btn s g" data-th="${k.id}">اختبار الإشعار</button> ` : ''}<button class="btn s g" data-kt="${k.id}">${k.active ? 'إيقاف' : 'تفعيل'}</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">لا توجد مفاتيح</td></tr>'}</tbody></table></div>
+      <div class="row" style="margin-top:14px">
+        <label class="f" style="flex:1 1 220px">الاسم<input id="kn" value="موقع سفريات القلعة"></label>
+        <label class="f" style="flex:1 1 240px">النوع<select id="ks"><option value="read">قراءة فقط · متابعة الحجوزات</option><option value="full">بحث وحجز (للموقع لاحقاً)</option></select></label>
+        <label class="f" style="flex:2 1 320px">رابط الإشعار الفوري (Webhook)<input id="kw" dir="ltr" value="https://alqalaatravels.net/api/care/hotels/webhook"></label>
+        <button class="btn" id="nk">إنشاء مفتاح جديد</button></div>
+      <pre dir="ltr" style="background:var(--bg);border-radius:12px;padding:14px;font-size:13px;overflow:auto;margin:14px 0 0">Headers: Authorization: Bearer &lt;key&gt; · X-Timestamp: &lt;UTC ISO, ±5 min&gt; · X-Request-Id: &lt;unique&gt;
+GET  /api/v1/bookings/{ref}   → { booking: { ref, status, hotelConf, supplierRef, checkIn, checkOut, hotelName, roomName, board, cancelDeadline, guests, updatedAt } }
+     status: confirmed | pending | on_request | cancelled | rejected | modified   · errors: 401 unauthorized · 404 not_found · 429 rate_limited
+Webhook → POST {ref} with the same Bearer key on any change · 5xx retried every 5 min (max 3)
+Full key also: POST /api/v1/hotels/search · /hotels/rules · /hotels/book · /bookings/{ref}/cancel</pre>
+      <p class="muted">مفتاح «قراءة فقط» يقرأ أي حجز برقمه، ويستقبل إشعاراً فورياً عند أي تغيير. لا يرى سعر التكلفة ولا اسم الشركة المورّدة.</p></section>` : ''}`);
   const supForm = s => modal(`<h2>${s ? 'تعديل شركة' : 'إضافة شركة'}</h2><form id="sf" style="display:flex;flex-direction:column;gap:12px">
     <label class="f">اسم الشركة<input name="name" value="${esc(s?.name || '')}" required></label>
     ${s ? '' : `<label class="f">نوع الربط<select name="type">${S.meta.supplierTypes.map(t => `<option value="${t.key}" ${t.key === 'juniper' ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></label>`}
@@ -480,14 +486,16 @@ POST /api/v1/bookings/:ref/cancel</pre><p class="muted">الموقع يرى سع
   const add = main.querySelector('#add'); if (add) add.onclick = () => supForm(null);
   main.onclick = async e => {
     const t = e.target.closest('button'); if (!t) return;
-    const id = t.dataset.tg || t.dataset.ed || t.dataset.ts || t.dataset.sy || t.dataset.kt;
+    const id = t.dataset.tg || t.dataset.ed || t.dataset.ts || t.dataset.sy || t.dataset.kt || t.dataset.th;
     try {
       if (t.dataset.tg) { await api(`/api/suppliers/${id}/toggle`, { method: 'POST' }); viewSuppliers(); }
       if (t.dataset.ed) supForm(d.suppliers.find(s => s.id === +id));
       if (t.dataset.ts) { busy(t, true); const r = await api(`/api/suppliers/${id}/test`, { method: 'POST' }); toast((r.ok ? '✓ ' : '✗ ') + r.message, 6000); viewSuppliers(); }
       if (t.dataset.sy) { busy(t, true); const r = await api(`/api/suppliers/${id}/sync`, { method: 'POST' }); toast(r.message, 6000); viewSuppliers(); }
+      if (t.dataset.th) { busy(t, true); const r = await api(`/api/api-keys/${id}/test-hook`, { method: 'POST' }); toast(r.ok ? `✓ وصل الإشعار للموقع (${r.status})` : `✗ الموقع رد بـ ${r.status || 'تعذّر الاتصال'}`, 6000); viewSuppliers(); }
+      if (t.dataset.th) { busy(t, true); const r = await api(`/api/api-keys/${id}/test-hook`, { method: 'POST' }); toast(r.ok ? `✓ وصل الإشعار للموقع (${r.status})` : `✗ الموقع رد بـ ${r.status || 'تعذّر الاتصال'}`, 6000); viewSuppliers(); }
       if (t.dataset.kt) { await api(`/api/api-keys/${id}/toggle`, { method: 'POST' }); viewSuppliers(); }
-      if (t.id === 'nk') { const r = await api('/api/api-keys', { body: { name: main.querySelector('#kn').value } });
+      if (t.id === 'nk') { const r = await api('/api/api-keys', { body: { name: main.querySelector('#kn').value, scope: main.querySelector('#ks').value, webhookUrl: main.querySelector('#kw').value } });
         modal(`<h2>المفتاح الجديد</h2><p>${esc(r.note)}</p><pre dir="ltr" style="background:var(--bg);padding:12px;border-radius:10px;white-space:pre-wrap;word-break:break-all">${esc(r.key)}</pre><div class="row"><button class="btn p" id="cp">نسخ</button><button class="btn g" data-close>تم</button></div>`,
           (m) => { m.querySelector('#cp').onclick = () => navigator.clipboard.writeText(r.key).then(() => toast('تم النسخ')); });
         viewSuppliers(); }

@@ -76,6 +76,9 @@ CREATE TABLE IF NOT EXISTS audit (
 const bcols = db.prepare('PRAGMA table_info(bookings)').all().map(c => c.name);
 for (const [c, t] of [['last_sync', 'TEXT'], ['sync_error', 'TEXT'], ['hotel_conf_by', 'INTEGER'], ['hotel_conf_at', 'TEXT'], ['hotel_conf_name', 'TEXT'], ['free_cancel_until', 'TEXT'], ['query_json', 'TEXT'], ['residence', 'TEXT'], ['last_watch', 'TEXT'], ['savings', 'REAL DEFAULT 0'], ['rebooks', 'INTEGER DEFAULT 0']])
   if (!bcols.includes(c)) db.exec(`ALTER TABLE bookings ADD COLUMN ${c} ${t}`);
+const kcols = db.prepare('PRAGMA table_info(api_keys)').all().map(c => c.name);
+for (const [c, t] of [['scope', "TEXT DEFAULT 'full'"], ['webhook_url', 'TEXT'], ['key_enc', 'TEXT'], ['last_used', 'TEXT'], ['last_hook_at', 'TEXT'], ['last_hook_status', 'TEXT']])
+  if (!kcols.includes(c)) db.exec(`ALTER TABLE api_keys ADD COLUMN ${c} ${t}`);
 db.exec(`CREATE TABLE IF NOT EXISTS price_opps (
   id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
   found_at TEXT DEFAULT (datetime('now')), supplier_id INTEGER, supplier_name TEXT, option_json TEXT,

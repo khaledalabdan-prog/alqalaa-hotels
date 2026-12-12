@@ -49,6 +49,7 @@ async function syncBooking(b, userId) {
   const ins = db.prepare('INSERT INTO booking_changes(booking_id,field,label,old,new,source,important) VALUES(?,?,?,?,?,?,?)');
   for (const c of changes) ins.run(b.id, c.field, c.label, c.field === 'status' ? (STATUS_AR[c.old] || c.old) : c.old, c.field === 'status' ? (STATUS_AR[c.new] || c.new) : c.new, sup.name, c.important ? 1 : 0);
   if (changes.length) {
+    require('./webhook').notifyChange(b.ref);
     audit(userId || null, 'supplier_update', { ref: b.ref, changes: changes.map(c => c.field) });
     const rows = changes.map(c => `<li><b>${c.label}</b>: ${c.old || '—'} ← <b>${c.new}</b></li>`).join('');
     const important = changes.some(c => c.important);

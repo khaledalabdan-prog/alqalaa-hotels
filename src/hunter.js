@@ -135,6 +135,7 @@ async function rebook(oppId, userId) {
   db.prepare("UPDATE price_opps SET status=?, handled_by=?, handled_at=datetime('now'), new_cost=?, saving=?, new_locator=?, note=? WHERE id=?")
     .run(oldCancelled ? 'done' : 'cancel_failed', userId, newCost, realSaving, res.locator, oldCancelled ? '' : 'تنبيه: الحجز القديم لم يُلغَ تلقائياً — ألغه يدوياً لدى ' + b.supplier_name + ' (' + b.supplier_locator + '): ' + cancelErr, opp.id);
   audit(userId, 'rebook', { ref: b.ref, saving: realSaving, oldCancelled });
+  require('./webhook').notifyChange(b.ref);
   return { ok: true, saving: realSaving, oldCancelled, ref: b.ref, oldLocator: b.supplier_locator, oldSupplier: b.supplier_name };
 }
 

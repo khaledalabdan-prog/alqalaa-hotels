@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const { db, setting, setSetting, audit } = require('./db');
 const { ALL_PERMS, KEYS } = require('./perms');
 const { token, sha, encrypt } = require('./secret');
+const { notifyChange } = require('./webhook');
 const { adapter, TYPES, MOCK_CITIES } = require('./suppliers');
 const { r3, toKWD, price, bonusFor, marginDesc } = require('./pricing');
 const mail = require('./mail');
@@ -295,7 +296,7 @@ app.put('/api/bookings/:id/hotel-conf', need('book', 'voucher'), wrap(async (req
   if (!conf) throw fail(400, 'اكتب رقم التأكيد من الفندق');
   const log = JSON.parse(b.log || '[]'); log.push({ at: new Date().toISOString(), action: 'hotel_conf', old: b.hotel_conf, new: conf, by: req.user.id, contact: by });
   db.prepare("UPDATE bookings SET hotel_conf=?, hotel_conf_name=?, hotel_conf_by=?, hotel_conf_at=datetime('now'), log=? WHERE id=?").run(conf, by, req.user.id, JSON.stringify(log), b.id);
-  audit(req.user.id, 'hotel_conf', { ref: b.ref, conf });
+  audit(req.user.id, 'hotel_conf', { ref: b.ref, conf }); notifyChange(b.ref);
   const nb = db.prepare('SELECT * FROM bookings WHERE id=?').get(b.id);
   res.json({ booking: { ...shapeBooking(nb, req.user), verifyUrl: verifyUrl(req, nb.ref) } });
 }));
@@ -306,6 +307,7 @@ async function supplierAction(b, action, userId) {
   const log = JSON.parse(b.log || '[]'); log.push({ at: new Date().toISOString(), action, status: r.status, raw: r.raw, by: userId });
   db.prepare(`UPDATE bookings SET status=?, supplier_status=?, log=? ${r.status === 'cancelled' ? ", cancelled_at=datetime('now')" : ''} WHERE id=?`).run(r.status, String(r.raw || ''), JSON.stringify(log), b.id);
   audit(userId, action, { ref: b.ref, status: r.status });
+  if (action === 'cancel') notifyChange(b.ref);
   return db.prepare('SELECT * FROM bookings WHERE id=?').get(b.id);
 }
 app.post('/api/bookings/:id/read', need('bookings_own', 'bookings_all'), wrap(async (req, res) => {
@@ -509,30 +511,67 @@ app.delete('/api/roles/:id', need('roles_edit'), wrap(async (req, res) => {
 }));
 
 // ---------- مفاتيح API للموقع ----------
-app.get('/api/api-keys', need('api_keys'), (req, res) => res.json({ keys: db.prepare('SELECT id,name,key_tail,active,created_at FROM api_keys ORDER BY id DESC').all() }));
+app.get('/api/api-keys', need('api_keys'), (req, res) => res.json({ keys: db.prepare('SELECT id,name,key_tail,active,created_at,scope,webhook_url,last_used,last_hook_at,last_hook_status FROM api_keys ORDER BY id DESC').all() }));
 app.post('/api/api-keys', need('api_keys'), wrap(async (req, res) => {
   const name = String(req.body?.name || '').trim() || 'alqalaatravels.net';
-  const key = 'qh_live_' + token(24);
-  db.prepare('INSERT INTO api_keys(name,key_hash,key_tail) VALUES(?,?,?)').run(name, sha(key), key.slice(-4));
-  audit(req.user.id, 'api_key_add', { name }); res.json({ key, note: 'انسخ المفتاح الآن، لن يظهر مرة أخرى' });
+  const scope = req.body?.scope === 'read' ? 'read' : 'full';
+  const hook = String(req.body?.webhookUrl || '').trim();
+  if (hook && !/^https:\/\/[^\s]+$/i.test(hook)) throw fail(400, 'رابط الإشعار لازم يبدأ بـ https://');
+  const key = (scope === 'read' ? 'qh_read_' : 'qh_live_') + token(24);
+  db.prepare('INSERT INTO api_keys(name,key_hash,key_tail,scope,webhook_url,key_enc) VALUES(?,?,?,?,?,?)').run(name, sha(key), key.slice(-4), scope, hook || null, hook ? encrypt(key) : null);
+  audit(req.user.id, 'api_key_add', { name, scope }); res.json({ key, note: 'انسخ المفتاح الآن، لن يظهر مرة أخرى' });
 }));
+app.post('/api/api-keys/:id/test-hook', need('api_keys'), wrap(async (req, res) => {
+  const k = db.prepare('SELECT * FROM api_keys WHERE id=?').get(+req.params.id); if (!k || !k.webhook_url || !k.key_enc) throw fail(400, 'لا يوجد رابط إشعار لهذا المفتاح');
+  const last = db.prepare('SELECT ref FROM bookings ORDER BY id DESC LIMIT 1').get();
+  const status = await require('./webhook').deliver({ id: k.id, url: k.webhook_url, key: require('./secret').decrypt(k.key_enc) }, last?.ref || 'TEST', MAX_HOOK_TEST);
+  res.json({ status, ok: status >= 200 && status < 300 });
+}));
+const MAX_HOOK_TEST = 99; // اختبار يدوي بدون إعادة محاولة
 app.post('/api/api-keys/:id/toggle', need('api_keys'), wrap(async (req, res) => {
   db.prepare('UPDATE api_keys SET active=1-active WHERE id=?').run(+req.params.id); res.json({ ok: true });
 }));
 
 // ---------- API للموقع (بمفتاح X-API-Key) — سعر البيع فقط، بدون اسم الشركة ----------
 const v1 = express.Router();
+const rate = new Map();
 v1.use((req, res, next) => {
-  const k = req.get('X-API-Key'); const row = k && db.prepare('SELECT * FROM api_keys WHERE key_hash=? AND active=1').get(sha(k));
-  if (!row) return res.status(401).json({ error: 'invalid api key' });
-  req.apiKeyId = row.id; next();
+  const bearer = (req.get('Authorization') || '').match(/^Bearer\s+(.+)$/i);
+  const k = bearer ? bearer[1].trim() : req.get('X-API-Key');
+  const row = k && db.prepare('SELECT * FROM api_keys WHERE key_hash=? AND active=1').get(sha(k));
+  if (!row) return res.status(401).json({ error: 'unauthorized' });
+  if (bearer || row.scope === 'read') {
+    const ts = Date.parse(req.get('X-Timestamp') || '');
+    if (!ts || Math.abs(Date.now() - ts) > 5 * 60e3) return res.status(401).json({ error: 'unauthorized', detail: 'X-Timestamp missing or outside ±5 minutes' });
+    if (!req.get('X-Request-Id')) return res.status(401).json({ error: 'unauthorized', detail: 'X-Request-Id required' });
+  }
+  const w = rate.get(row.id) || { n: 0, t: Date.now() }; if (Date.now() - w.t > 60e3) { w.n = 0; w.t = Date.now(); }
+  if (++w.n > 120) { rate.set(row.id, w); return res.status(429).json({ error: 'rate_limited' }); } rate.set(row.id, w);
+  if (row.scope === 'read' && req.method !== 'GET') return res.status(401).json({ error: 'unauthorized', detail: 'read-only key' });
+  db.prepare("UPDATE api_keys SET last_used=datetime('now') WHERE id=?").run(row.id);
+  req.apiKeyId = row.id; req.apiScope = row.scope || 'full'; next();
 });
+// شكل الحجز للأنظمة الخارجية (بدون تكلفة ولا اسم المورّد)
+function extBooking(b) {
+  const imp = db.prepare("SELECT COUNT(*) c FROM booking_changes WHERE booking_id=? AND field IN ('checkin','checkout','hotel_name','room_name','board')").get(b.id).c;
+  const last = db.prepare('SELECT MAX(at) a FROM booking_changes WHERE booking_id=?').get(b.id).a;
+  const st = { confirmed: imp ? 'modified' : 'confirmed', pending: 'pending', processing: 'pending', cancelled: 'cancelled', failed: 'rejected' }[b.status] || b.status;
+  const iso = s => s ? String(s).replace(' ', 'T') + (String(s).length <= 19 ? 'Z' : '') : null;
+  return { ref: b.ref, status: st, hotelConf: b.hotel_conf || null, supplierRef: b.supplier_locator || null,
+    checkIn: b.checkin, checkOut: b.checkout, hotelName: b.hotel_name, roomName: b.room_name, board: b.board,
+    cancelDeadline: b.refundable && b.free_cancel_until ? String(b.free_cancel_until).slice(0, 16) : null,
+    guests: JSON.parse(b.guests_json || '[]').map(g => ({ first: g.first, last: g.last })),
+    updatedAt: iso([last, b.last_sync, b.hotel_conf_at, b.cancelled_at, b.created_at].filter(Boolean).sort().pop()) };
+}
 v1.post('/hotels/search', wrap(async (req, res) => res.json(await searchAll(cleanQuery(req.body || {}), { apiKeyId: req.apiKeyId }))));
 v1.post('/hotels/rules', wrap(async (req, res) => res.json(await runRules(req.body?.token, { apiKeyId: req.apiKeyId }))));
 v1.post('/hotels/book', wrap(async (req, res) => res.json({ booking: shapeBooking(await doBook(req.body || {}, { apiKeyId: req.apiKeyId }), null, { api: true }) })));
 v1.get('/bookings/:ref', wrap(async (req, res) => {
-  const b = db.prepare('SELECT * FROM bookings WHERE ref=? AND api_key_id=?').get(req.params.ref, req.apiKeyId); if (!b) throw fail(404, 'not found');
-  res.json({ booking: shapeBooking(b, null, { api: true }) });
+  // مفتاح القراءة يقرأ أي حجز برقمه (حجوزات الموظفين لعملاء الموقع)، والمفتاح الكامل يقرأ حجوزاته فقط
+  const b = req.apiScope === 'read' ? db.prepare('SELECT * FROM bookings WHERE ref=?').get(req.params.ref)
+    : db.prepare('SELECT * FROM bookings WHERE ref=? AND api_key_id=?').get(req.params.ref, req.apiKeyId);
+  if (!b) return res.status(404).json({ error: 'not_found' });
+  res.json({ booking: extBooking(b) });
 }));
 v1.post('/bookings/:ref/cancel', wrap(async (req, res) => {
   const b = db.prepare('SELECT * FROM bookings WHERE ref=? AND api_key_id=?').get(req.params.ref, req.apiKeyId); if (!b) throw fail(404, 'not found');
