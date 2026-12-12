@@ -142,8 +142,19 @@ module.exports = function juniperSupplier(sup) {
     async read(locator) {
       const { rs } = await call('webservice/JP/Operations/CheckTransactions.asmx', 'ReadBooking',
         `<ReadRQ Version="1.1" Language="en">${login()}<ReadRequest ReservationLocator="${esc(locator)}"/></ReadRQ>`);
-      const st = arr(rs.Reservations?.Reservation)[0]?.['@Status'];
-      return { status: st === 'OK' ? 'confirmed' : (st === 'CAN' || st === 'CAC') ? 'cancelled' : 'pending', raw: st };
+      const res = arr(rs.Reservations?.Reservation)[0] || {};
+      const st = res['@Status'];
+      // نبحث في الرد عن رقم تأكيد الفندق وأي تغيير في الفندق أو التواريخ أو الغرفة.
+      // أسماء الحقول تُضبط نهائياً مع ملف SoapUI من عطوني أثناء الاعتماد.
+      const find = (o, re, depth = 0) => { if (!o || typeof o !== 'object' || depth > 8) return null;
+        for (const [k, v] of Object.entries(o)) { if (re.test(k) && (typeof v === 'string' || typeof v === 'number')) return String(v); const r = find(v, re, depth + 1); if (r) return r; } return null; };
+      const item = arr(res.Items?.HotelItem)[0] || {};
+      return { status: st === 'OK' ? 'confirmed' : (st === 'CAN' || st === 'CAC') ? 'cancelled' : 'pending', raw: st,
+        hotelConf: find(res, /HotelConfirmation|ConfirmationNumber|HotelLocator|ExternalLocator/i) || '',
+        checkin: (item['@Start'] || '').slice(0, 10) || undefined, checkout: (item['@End'] || '').slice(0, 10) || undefined,
+        hotelName: item.HotelInfo?.Name || undefined,
+        roomName: arr(item.HotelRooms?.HotelRoom).map(r => r.Name).filter(Boolean).join(' + ') || undefined,
+        board: item.Board?.['#text'] || (typeof item.Board === 'string' ? item.Board : undefined) };
     },
     async cancel(locator) {
       const { rs } = await call('webservice/JP/Operations/BookTransactions.asmx', 'CancelBooking',

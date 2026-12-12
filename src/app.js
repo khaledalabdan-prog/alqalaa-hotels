@@ -235,6 +235,7 @@ async function doBook(body, ctx) {
   db.prepare('UPDATE bookings SET status=?, supplier_status=?, supplier_locator=?, hotel_conf=?, log=? WHERE id=?')
     .run(result.status, String(result.raw || ''), result.locator || null, result.hotelConf || null, JSON.stringify(log), id);
   if (result.xml) audit(ctx.userId, 'supplier_xml', { ref, ...result.xml });
+  if (result.status !== 'failed' && !result.hotelConf) setTimeout(() => { const nb = db.prepare('SELECT * FROM bookings WHERE id=?').get(id); if (nb && nb.supplier_locator) require('./sync').syncBooking(nb, null).catch(() => { }); }, 60e3).unref();
   audit(ctx.userId, 'book', { ref, status: result.status });
   return db.prepare('SELECT * FROM bookings WHERE id=?').get(id);
 }
@@ -244,7 +245,7 @@ function shapeBooking(b, u, opts = {}) {
     hotel: { name: b.hotel_name, stars: b.hotel_stars, address: b.hotel_address, city: b.hotel_city, phone: b.hotel_phone, checkinTime: b.checkin_time, checkoutTime: b.checkout_time },
     checkin: b.checkin, checkout: b.checkout, nights: b.nights, roomName: b.room_name, board: b.board,
     rooms: JSON.parse(b.rooms_json || '[]'), guests: JSON.parse(b.guests_json || '[]'), nationality: b.nationality,
-    cancelPolicy: b.cancel_policy, refundable: !!b.refundable, hotelConf: b.hotel_conf, hotelConfName: b.hotel_conf_name, hotelConfAt: b.hotel_conf_at,
+    cancelPolicy: b.cancel_policy, refundable: !!b.refundable, hotelConf: b.hotel_conf, hotelConfName: b.hotel_conf_name, hotelConfAt: b.hotel_conf_at, lastSync: b.last_sync, syncError: b.sync_error,
     customer: { name: b.customer_name, phone: b.customer_phone, email: b.customer_email }, notes: b.notes, collection: b.collection,
     sell: b.sell, employee: b.user_id ? db.prepare('SELECT name FROM users WHERE id=?').get(b.user_id)?.name : (b.source === 'website' ? 'الموقع الإلكتروني' : ''),
     cancelledAt: b.cancelled_at,
@@ -307,7 +308,10 @@ async function supplierAction(b, action, userId) {
   audit(userId, action, { ref: b.ref, status: r.status });
   return db.prepare('SELECT * FROM bookings WHERE id=?').get(b.id);
 }
-app.post('/api/bookings/:id/read', need('bookings_own', 'bookings_all'), wrap(async (req, res) => res.json({ booking: shapeBooking(await supplierAction(ownBooking(req), 'read', req.user.id), req.user) })));
+app.post('/api/bookings/:id/read', need('bookings_own', 'bookings_all'), wrap(async (req, res) => {
+  const b = ownBooking(req); const changes = await require('./sync').syncBooking(b, req.user.id);
+  res.json({ booking: shapeBooking(db.prepare('SELECT * FROM bookings WHERE id=?').get(b.id), req.user), changes });
+}));
 app.post('/api/bookings/:id/cancel', need('cancel'), wrap(async (req, res) => {
   const b = ownBooking(req); if (b.status === 'cancelled') throw fail(400, 'الحجز ملغي مسبقاً');
   res.json({ booking: shapeBooking(await supplierAction(b, 'cancel', req.user.id), req.user) });
@@ -536,6 +540,7 @@ v1.post('/bookings/:ref/cancel', wrap(async (req, res) => {
 }));
 app.use('/api/v1', v1);
 
+require('./sync').mount(app, { need, wrap, can });
 require('./hunter')(app, { need, wrap, fail, can, searchAll: (...a) => searchAll(...a), shapeBooking: (...a) => shapeBooking(...a) });
 
 // ---------- صفحة التحقق العامة من القسيمة (يفتحها الباركود) ----------

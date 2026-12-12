@@ -88,9 +88,10 @@ module.exports = function mockSupplier(sup) {
       };
     },
     async book(bookingCode) {
-      return { locator: 'MK' + (h(bookingCode) % 900000 + 100000), hotelConf: 'HC' + (h('c' + bookingCode) % 90000 + 10000), status: 'confirmed', raw: 'OK' };
+      // مثل الواقع: رقم تأكيد الفندق ما يصل وقت الحجز، يصل لاحقاً عند قراءة الحجز
+      return { locator: 'MK' + (h(bookingCode) % 900000 + 100000), hotelConf: '', status: 'confirmed', raw: 'OK' };
     },
-    async read(locator) { return { status: 'confirmed', raw: 'OK' }; },
+    async read(locator) { return { status: 'confirmed', raw: 'OK', hotelConf: 'HC' + (h('c' + locator) % 90000 + 10000) }; },
     async cancel(locator) { return { status: 'cancelled', raw: 'CAN' }; },
   };
 };

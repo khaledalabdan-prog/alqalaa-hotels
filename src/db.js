@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS audit (
 
 // إضافات صيّاد الأسعار على الجداول القديمة
 const bcols = db.prepare('PRAGMA table_info(bookings)').all().map(c => c.name);
-for (const [c, t] of [['hotel_conf_by', 'INTEGER'], ['hotel_conf_at', 'TEXT'], ['hotel_conf_name', 'TEXT'], ['free_cancel_until', 'TEXT'], ['query_json', 'TEXT'], ['residence', 'TEXT'], ['last_watch', 'TEXT'], ['savings', 'REAL DEFAULT 0'], ['rebooks', 'INTEGER DEFAULT 0']])
+for (const [c, t] of [['last_sync', 'TEXT'], ['sync_error', 'TEXT'], ['hotel_conf_by', 'INTEGER'], ['hotel_conf_at', 'TEXT'], ['hotel_conf_name', 'TEXT'], ['free_cancel_until', 'TEXT'], ['query_json', 'TEXT'], ['residence', 'TEXT'], ['last_watch', 'TEXT'], ['savings', 'REAL DEFAULT 0'], ['rebooks', 'INTEGER DEFAULT 0']])
   if (!bcols.includes(c)) db.exec(`ALTER TABLE bookings ADD COLUMN ${c} ${t}`);
 db.exec(`CREATE TABLE IF NOT EXISTS price_opps (
   id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
@@ -83,7 +83,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS price_opps (
   status TEXT DEFAULT 'open', handled_by INTEGER, handled_at TEXT, note TEXT,
   old_supplier TEXT, old_locator TEXT, new_locator TEXT, notified INTEGER DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS ix_opps ON price_opps(status, booking_id);`);
+CREATE INDEX IF NOT EXISTS ix_opps ON price_opps(status, booking_id);
+CREATE TABLE IF NOT EXISTS booking_changes (
+  id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  at TEXT DEFAULT (datetime('now')), field TEXT, label TEXT, old TEXT, new TEXT, source TEXT, important INTEGER DEFAULT 0,
+  seen_by TEXT DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS ix_bchg ON booking_changes(booking_id, at);`);
 
 function setting(key, def) {
   const r = db.prepare('SELECT value FROM settings WHERE key=?').get(key);
@@ -118,6 +124,7 @@ function seed() {
   }
   if (setting('margin') === undefined) setSetting('margin', { type: 'percent', value: 8 });
   if (setting('watch') === undefined) setSetting('watch', { enabled: true, intervalHours: 6, minSaving: 5 });
+  if (setting('sync') === undefined) setSetting('sync', { enabled: true, intervalHours: 3 });
   if (setting('bonus') === undefined) setSetting('bonus', { type: 'percent_profit', value: 10 });
   if (setting('company') === undefined) setSetting('company', {
     name: 'سفريات القلعة للسياحة والسفر', nameEn: 'Al Qalaa Travels', phone: '+965 22204949', email: 'booking@alqalaatravels.net', website: 'alqalaatravels.net'

@@ -48,7 +48,8 @@ const NAV = [
 function go(r) { if (location.hash !== '#' + r) location.hash = r; else route(); }
 window.addEventListener('hashchange', route);
 function shell(active, inner) {
-  const links = NAV.filter(n => n[2]()).map(n => `<a href="#${n[0]}" class="${n[0] === active ? 'on' : ''}">${n[1]}</a>`).join('');
+  const links = NAV.filter(n => n[2]()).map(n => `<a href="#${n[0]}" class="${n[0] === active ? 'on' : ''}">${n[1]}${n[0] === 'bookings' ? '<span id="upd-badge"></span>' : ''}</a>`).join('');
+  setTimeout(refreshBadge, 0);
   $app.innerHTML = `<header class="topbar">
     <div class="brand"><img src="/logo.jpg" alt="شعار سفريات القلعة"><div><b>${esc(S.company.name || 'سفريات القلعة للسياحة والسفر')}</b><small>نظام حجز الفنادق</small></div></div>
     <nav class="nav" aria-label="القائمة الرئيسية">${links}</nav>
@@ -298,12 +299,34 @@ function viewBooking() {
   };
 }
 
+// ---------- تحديثات الموردين ----------
+async function refreshBadge() {
+  const el = document.getElementById('upd-badge'); if (!el || !(can('bookings_own') || can('bookings_all'))) return;
+  try { const d = await api('/api/updates'); S.updates = d; el.innerHTML = d.unseen ? ` <span class="pill bad" style="padding:1px 8px;font-size:12px">${d.unseen}</span>` : ''; } catch (e) { }
+}
+setInterval(() => { if (S.user && !S.user.mustChange) refreshBadge(); }, 5 * 60e3);
+function updatesSection() {
+  const d = S.updates; if (!d) return '';
+  const unseen = d.updates.filter(u => !u.seen);
+  const rows = (unseen.length ? unseen : d.updates.slice(0, 5));
+  return `<section class="card" style="${unseen.some(u => u.important) ? 'border:2px solid var(--bad)' : unseen.length ? 'border:2px solid var(--warn)' : ''}">
+    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px"><h2 style="margin:0">تحديثات من الموردين ${unseen.length ? `<span class="pill ${unseen.some(u => u.important) ? 'bad' : 'warn'}">${unseen.length} جديد</span>` : ''}</h2>
+      <div class="row" style="gap:8px;align-items:center"><span class="muted">آخر متابعة تلقائية: ${d.last ? esc(new Date(d.last.at).toLocaleString('ar-KW')) : 'لم تتم بعد'} · كل ${d.settings?.intervalHours || 3} ساعات</span>
+      ${can('bookings_all') ? '<button class="btn s g" id="syncAll">تابع كل الحجوزات الآن</button>' : ''}${unseen.length ? '<button class="btn s p" id="seenAll">تم الاطلاع</button>' : ''}</div></div>
+    ${rows.length ? `<div class="tw"><table><thead><tr><th>الوقت</th><th>رقم الحجز</th><th>العميل</th><th>الفندق</th><th>الدخول</th><th>التغيير</th><th>من</th><th>إلى</th><th></th></tr></thead><tbody>
+    ${rows.map(u => `<tr style="${u.seen ? 'opacity:.65' : ''}"><td>${esc(u.at)}</td><td><b>${esc(u.ref)}</b></td><td>${esc(u.customer)}</td><td>${esc(u.hotel)}</td><td>${shortDate(u.checkin)}</td>
+      <td>${u.important ? '<span class="pill bad">مهم</span> ' : ''}${esc(u.label)}</td><td class="muted">${esc(u.old || '—')}</td><td><b>${esc(u.new)}</b></td><td><button class="btn s g" data-open="${u.bookingId}">عرض</button></td></tr>`).join('')}</tbody></table></div>`
+    : '<p class="muted" style="margin:0">لا توجد تحديثات. النظام يتابع كل حجز مؤكد مع الشركة المورّدة لين موعد الدخول، وأي تغيير يظهر هنا ويوصلكم بالبريد.</p>'}</section>`;
+}
+
 // ---------- الحجوزات والقسائم ----------
 async function viewBookings() {
   const B = S.bk;
   let users = [];
   if (can('bookings_all') && (can('users_view') || can('users_edit') || can('password_reset'))) users = (await api('/api/users').catch(() => ({ users: [] }))).users;
+  try { S.updates = await api('/api/updates'); } catch (e) { }
   const main = shell('bookings', `<div class="head"><div><h1>الحجوزات والقسائم</h1><p class="sub">آخر الحجوزات أولاً. ابحث أو صفِّ النتائج، ثم اضغط «عرض القسيمة».</p></div>${can('search') ? '<a class="btn p" href="#search">+ حجز جديد</a>' : ''}</div>
+    <div id="upd">${updatesSection()}</div>
     <section class="card" style="display:flex;flex-direction:column;gap:14px"><h2 style="margin:0">آخر الحجوزات</h2>
       <form class="row" id="ff">
         <label class="f" style="flex:3 1 300px">بحث<input name="q" value="${esc(B.q)}" placeholder="اسم العميل أو النزيل أو رقم الحجز أو الهاتف"></label>
@@ -336,6 +359,12 @@ async function viewBookings() {
     if (t.dataset.pg) { B.page = +t.dataset.pg; load(); }
     if (t.dataset.open) { S.openBooking = +t.dataset.open; main.querySelectorAll('tr.sel').forEach(r => r.classList.remove('sel')); t.closest('tr').classList.add('sel'); showDetail(main); }
   };
+  main.querySelector('#upd').onclick = async e => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.id === 'seenAll') { await api('/api/updates/seen', { body: { ids: S.updates.updates.filter(u => !u.seen).map(u => u.id) } }); viewBookings(); }
+    if (t.id === 'syncAll') { busy(t, true); try { const r = await api('/api/sync/run', { method: 'POST' }); toast(r.busy ? 'المتابعة شغّالة حالياً' : `تمت متابعة ${r.checked} حجز · ${r.changed} فيها تغيير`); viewBookings(); } catch (er) { toast(er.message); busy(t, false); } }
+    if (t.dataset.open) { S.openBooking = +t.dataset.open; showDetail(main); }
+  };
   await load();
   if (S.openBooking) showDetail(main, false); else main.querySelector('#detail').innerHTML = '<div class="empty">اضغط «عرض القسيمة» على أي حجز في الجدول، وتظهر قسائمه هنا.</div>';
 }
@@ -360,6 +389,8 @@ async function showDetail(main, scroll = true) {
       <label class="f" style="flex:1 1 220px">اسم الموظف في الفندق (اختياري)<input name="confirmedBy" value="${esc(b.hotelConfName || '')}" placeholder="مثال: Front Office – Ahmed"></label>
       <button class="btn p" style="flex:0 0 auto">${b.hotelConf ? 'تحديث الرقم' : 'حفظ رقم التأكيد'}</button>
       <p class="muted" style="flex:1 1 100%;margin:0">بعد الحفظ يظهر الرقم في القسيمة وفي صفحة التحقق مباشرة. وكل تغيير يُسجّل باسم من عدّله.</p></form>` : ''}
+    <div class="row" style="gap:10px;align-items:center;font-size:14px"><span class="muted">آخر متابعة مع الشركة المورّدة:</span><b>${esc(b.lastSync || 'لم تتم بعد')}</b>${b.syncError ? `<span class="pill bad" title="${esc(b.syncError)}">تعذّر الاتصال بالشركة</span>` : ''}<span class="muted">· يتابع النظام الحجز تلقائياً لين موعد الدخول</span></div>
+    <div id="chg"></div>
     <div class="vcards">
       <article class="card"><div class="vhead"><img src="/logo.jpg" alt=""><div><span class="muted">قسيمة حجز العميل</span><h3>${esc(c.name)}</h3></div></div>
         <div style="display:flex;gap:14px;align-items:center;background:var(--soft);border-radius:12px;padding:12px;margin-bottom:8px">
@@ -384,7 +415,10 @@ async function showDetail(main, scroll = true) {
   if ($('#pr')) $('#pr').onclick = () => printVoucher(b);
   if ($('#pdf')) $('#pdf').onclick = () => { toast('اختر «حفظ بصيغة PDF» من نافذة الطباعة'); setTimeout(() => printVoucher(b), 400); };
   if ($('#em')) $('#em').onclick = async e => { busy(e.target, true); try { await api(`/api/bookings/${b.id}/email`, { method: 'POST' }); toast('تم إرسال القسيمة على بريد العميل'); } catch (er) { toast(er.message); } busy(e.target, false); };
-  $('#rd').onclick = async e => { busy(e.target, true); try { await api(`/api/bookings/${b.id}/read`, { method: 'POST' }); toast('تم تحديث الحالة من الشركة'); viewBookings(); } catch (er) { toast(er.message); busy(e.target, false); } };
+  $('#rd').onclick = async e => { busy(e.target, true); try { const r = await api(`/api/bookings/${b.id}/read`, { method: 'POST' }); toast(r.changes.length ? `وصل ${r.changes.length} تحديث من الشركة` : 'لا يوجد أي تغيير لدى الشركة'); viewBookings(); } catch (er) { toast(er.message); busy(e.target, false); } };
+  api(`/api/bookings/${b.id}/changes`).then(d => { if (!d.changes.length || !$('#chg')) return;
+    $('#chg').innerHTML = `<details ${d.changes.some(c => c.important) ? 'open' : ''} style="background:var(--soft);border-radius:12px;padding:12px 14px"><summary style="cursor:pointer;font-weight:600">سجل التحديثات من الشركة المورّدة (${d.changes.length})</summary>
+      <div class="tw" style="margin-top:8px"><table><thead><tr><th>الوقت</th><th>التغيير</th><th>من</th><th>إلى</th><th>المصدر</th></tr></thead><tbody>${d.changes.map(c => `<tr><td>${esc(c.at)}</td><td>${c.important ? '<span class="pill bad">مهم</span> ' : ''}${esc(c.label)}</td><td class="muted">${esc(c.old || '—')}</td><td><b>${esc(c.new)}</b></td><td>${esc(c.source || '')}</td></tr>`).join('')}</tbody></table></div></details>`; }).catch(() => { });
   if ($('#cx')) $('#cx').onclick = () => modal(`<h2>إلغاء الحجز ${b.ref}</h2><p>سياسة الإلغاء: ${esc(b.cancelPolicy)}</p><p class="muted">الإلغاء يُرسل للشركة المورّدة مباشرة ولا يمكن التراجع عنه.</p><div class="row"><button class="btn d" id="ok">تأكيد الإلغاء</button><button class="btn g" data-close>رجوع</button></div>`, (m, close) => {
     m.querySelector('#ok').onclick = async e => { busy(e.target, true); try { await api(`/api/bookings/${b.id}/cancel`, { method: 'POST' }); close(); toast('تم إلغاء الحجز'); viewBookings(); } catch (er) { toast(er.message); busy(e.target, false); } };
   });
