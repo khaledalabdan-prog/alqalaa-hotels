@@ -15,6 +15,9 @@ app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); res.set('X-Frame-Options', 'DENY'); next(); });
 
 const SESSION_DAYS = 7;
+const crypto = require('crypto');
+const vsig = ref => crypto.createHmac('sha256', process.env.APP_SECRET || 'dev-only-secret-change-me').update('verify:' + ref).digest('base64url').slice(0, 16);
+const verifyUrl = (req, ref) => `${req.protocol}://${req.get('host')}/v/${encodeURIComponent(ref)}?k=${vsig(ref)}`;
 const QUOTE_MIN = 10;
 const now = () => Date.now();
 const nightsBetween = (a, b) => Math.max(1, Math.round((new Date(b) - new Date(a)) / 864e5));
@@ -241,7 +244,7 @@ function shapeBooking(b, u, opts = {}) {
     hotel: { name: b.hotel_name, stars: b.hotel_stars, address: b.hotel_address, city: b.hotel_city, phone: b.hotel_phone, checkinTime: b.checkin_time, checkoutTime: b.checkout_time },
     checkin: b.checkin, checkout: b.checkout, nights: b.nights, roomName: b.room_name, board: b.board,
     rooms: JSON.parse(b.rooms_json || '[]'), guests: JSON.parse(b.guests_json || '[]'), nationality: b.nationality,
-    cancelPolicy: b.cancel_policy, refundable: !!b.refundable, hotelConf: b.hotel_conf,
+    cancelPolicy: b.cancel_policy, refundable: !!b.refundable, hotelConf: b.hotel_conf, hotelConfName: b.hotel_conf_name, hotelConfAt: b.hotel_conf_at,
     customer: { name: b.customer_name, phone: b.customer_phone, email: b.customer_email }, notes: b.notes, collection: b.collection,
     sell: b.sell, employee: b.user_id ? db.prepare('SELECT name FROM users WHERE id=?').get(b.user_id)?.name : (b.source === 'website' ? 'الموقع الإلكتروني' : ''),
     cancelledAt: b.cancelled_at,
@@ -282,7 +285,19 @@ function ownBooking(req) {
   if (!can(req.user, 'bookings_all') && b.user_id !== req.user.id) throw fail(403, 'هذا الحجز ليس لك');
   return b;
 }
-app.get('/api/bookings/:id', need('bookings_own', 'bookings_all'), wrap(async (req, res) => res.json({ booking: shapeBooking(ownBooking(req), req.user) })));
+app.get('/api/bookings/:id', need('bookings_own', 'bookings_all'), wrap(async (req, res) => { const b = ownBooking(req); res.json({ booking: { ...shapeBooking(b, req.user), verifyUrl: verifyUrl(req, b.ref) } }); }));
+// تسجيل رقم تأكيد الحجز من الفندق (بعد ما يتصل الموظف بالفندق أو يصل من الشركة)
+app.put('/api/bookings/:id/hotel-conf', need('book', 'voucher'), wrap(async (req, res) => {
+  const b = ownBooking(req);
+  const conf = String(req.body?.hotelConf || '').trim().slice(0, 60);
+  const by = String(req.body?.confirmedBy || '').trim().slice(0, 80);
+  if (!conf) throw fail(400, 'اكتب رقم التأكيد من الفندق');
+  const log = JSON.parse(b.log || '[]'); log.push({ at: new Date().toISOString(), action: 'hotel_conf', old: b.hotel_conf, new: conf, by: req.user.id, contact: by });
+  db.prepare("UPDATE bookings SET hotel_conf=?, hotel_conf_name=?, hotel_conf_by=?, hotel_conf_at=datetime('now'), log=? WHERE id=?").run(conf, by, req.user.id, JSON.stringify(log), b.id);
+  audit(req.user.id, 'hotel_conf', { ref: b.ref, conf });
+  const nb = db.prepare('SELECT * FROM bookings WHERE id=?').get(b.id);
+  res.json({ booking: { ...shapeBooking(nb, req.user), verifyUrl: verifyUrl(req, nb.ref) } });
+}));
 async function supplierAction(b, action, userId) {
   if (!b.supplier_locator) throw fail(400, 'لا يوجد رقم حجز لدى الشركة');
   const sup = db.prepare('SELECT * FROM suppliers WHERE id=?').get(b.supplier_id);
@@ -300,7 +315,7 @@ app.post('/api/bookings/:id/cancel', need('cancel'), wrap(async (req, res) => {
 app.post('/api/bookings/:id/email', need('voucher'), wrap(async (req, res) => {
   const b = shapeBooking(ownBooking(req), req.user, { api: true });
   if (!b.customer.email) throw fail(400, 'لا يوجد بريد للعميل');
-  const ok = await mail.send(b.customer.email, `قسيمة حجز فندق ${b.ref}`, voucherEmail(b));
+  const ok = await mail.send(b.customer.email, `قسيمة حجز فندق ${b.ref}`, voucherEmail({ ...b, verifyUrl: verifyUrl(req, b.ref) }));
   if (!ok) throw fail(400, 'البريد غير مضبوط في النظام بعد (SMTP)');
   res.json({ ok: true });
 }));
@@ -311,7 +326,7 @@ function voucherEmail(b) {
   <p><b>${b.hotel.name}</b> ${b.hotel.stars ? '· ' + b.hotel.stars + ' نجوم' : ''}<br>${b.hotel.address || ''}</p>
   <p>الدخول: ${b.checkin} ${b.hotel.checkinTime ? 'من ' + b.hotel.checkinTime : ''}<br>الخروج: ${b.checkout} ${b.hotel.checkoutTime ? 'حتى ' + b.hotel.checkoutTime : ''} · ${b.nights} ليالٍ</p>
   <p>الغرفة: ${b.roomName} · ${b.board}<br>النزلاء: ${b.guests.map(g => g.first + ' ' + g.last).join('، ')}</p>
-  <p>سياسة الإلغاء: ${b.cancelPolicy}</p><p>للاستفسار: ${c.phone || ''} ${c.email || ''}</p></div>`;
+  <p>سياسة الإلغاء: ${b.cancelPolicy}</p>${b.verifyUrl ? `<p>للتحقق من صحة الحجز: <a href="${b.verifyUrl}">${b.verifyUrl}</a></p>` : ''}<p>للاستفسار: ${c.phone || ''} ${c.email || ''}</p></div>`;
 }
 
 // ---------- الشركات الموردة ----------
@@ -522,6 +537,42 @@ v1.post('/bookings/:ref/cancel', wrap(async (req, res) => {
 app.use('/api/v1', v1);
 
 require('./hunter')(app, { need, wrap, fail, can, searchAll: (...a) => searchAll(...a), shapeBooking: (...a) => shapeBooking(...a) });
+
+// ---------- صفحة التحقق العامة من القسيمة (يفتحها الباركود) ----------
+app.get('/v/:ref', (req, res) => {
+  const ref = String(req.params.ref || '');
+  const ok = req.query.k && crypto.timingSafeEqual(Buffer.from(String(req.query.k).padEnd(16).slice(0, 16)), Buffer.from(vsig(ref)));
+  const b = ok ? db.prepare('SELECT * FROM bookings WHERE ref=?').get(ref) : null;
+  const c = setting('company', {});
+  const e = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const d = s => s ? String(s).slice(0, 10).split('-').reverse().join('/') : '—';
+  const mask = g => { const f = g.first || '', l = g.last || ''; return e(f + ' ' + (l ? l[0] + '***' : '')); };
+  let state, color, rows = '';
+  if (!b) { state = 'قسيمة غير صحيحة · Invalid voucher'; color = '#9E3A30'; }
+  else {
+    const map = { confirmed: ['الحجز صحيح ومؤكد · Valid & confirmed', '#2D6E43'], pending: ['الحجز صحيح · بانتظار تأكيد الفندق · Pending hotel confirmation', '#7A5212'], cancelled: ['الحجز ملغي · Cancelled', '#9E3A30'], failed: ['الحجز غير مؤكد · Not confirmed', '#9E3A30'], processing: ['الحجز قيد التنفيذ · Processing', '#7A5212'] };
+    [state, color] = map[b.status] || [b.status, '#56626D'];
+    const guests = JSON.parse(b.guests_json || '[]');
+    const r = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
+    rows = r('رقم الحجز · Booking No.', e(b.ref)) +
+      r('رقم تأكيد الفندق · Hotel Conf. No.', b.hotel_conf ? `<b>${e(b.hotel_conf)}</b>` : '<span style="color:#7A5212">بانتظار التأكيد من الفندق · Awaiting</span>') +
+      r('الفندق · Hotel', e(b.hotel_name) + (b.hotel_stars ? ' · ' + '★'.repeat(b.hotel_stars) : '')) +
+      r('المدينة · City', e(b.hotel_city)) +
+      r('الدخول · Check-in', d(b.checkin) + (b.checkin_time ? ' · ' + e(b.checkin_time) : '')) +
+      r('الخروج · Check-out', d(b.checkout) + (b.checkout_time ? ' · ' + e(b.checkout_time) : '') + ` · ${b.nights}`) +
+      r('الغرفة · Room', e(b.room_name) + ' · ' + e(b.board)) +
+      r('النزلاء · Guests', guests.map(mask).join('، ') || '—');
+  }
+  res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex');
+  res.send(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>التحقق من قسيمة الحجز — ${e(c.name || '')}</title>
+<style>body{margin:0;background:#E4E8EC;font-family:Tahoma,system-ui,sans-serif;color:#25303A;padding:24px 14px}.c{max-width:560px;margin:auto;background:#F3F5F7;border:1px solid #D3D9DF;border-radius:18px;padding:24px}
+.h{display:flex;align-items:center;gap:12px;border-bottom:1px solid #D3D9DF;padding-bottom:14px}.h img{width:58px;height:58px;object-fit:contain}.s{margin:18px 0;padding:16px;border-radius:12px;color:#fff;font-weight:700;font-size:17px;text-align:center}
+table{width:100%;border-collapse:collapse}th{text-align:right;color:#56626D;font-weight:400;font-size:13px;padding:9px 0;border-bottom:1px solid #E1E5E9;width:46%}td{padding:9px 0;border-bottom:1px solid #E1E5E9;font-size:15px}.f{margin-top:16px;color:#56626D;font-size:12px;text-align:center}</style></head>
+<body><div class="c"><div class="h"><img src="/logo.jpg" alt=""><div><b style="font-size:17px">${e(c.name || '')}</b><div style="color:#56626D;font-size:13px">التحقق من قسيمة حجز فندق · Voucher verification</div></div></div>
+<div class="s" style="background:${color}">${b && b.status === 'confirmed' ? '✓ ' : ''}${state}</div>${rows ? `<table>${rows}</table>` : '<p>الرابط غير صحيح أو القسيمة غير موجودة. تواصل مع المكتب.</p>'}
+<div class="f">تم التحقق مباشرة من نظام الحجوزات · ${e(new Date().toLocaleString('en-GB', { timeZone: 'Asia/Kuwait' }))}<br>${e([c.phone, c.website].filter(Boolean).join(' · '))}</div></div></body></html>`);
+});
 
 // ---------- الواجهة ----------
 app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html', maxAge: '1h' }));

@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS audit (
 
 // إضافات صيّاد الأسعار على الجداول القديمة
 const bcols = db.prepare('PRAGMA table_info(bookings)').all().map(c => c.name);
-for (const [c, t] of [['free_cancel_until', 'TEXT'], ['query_json', 'TEXT'], ['residence', 'TEXT'], ['last_watch', 'TEXT'], ['savings', 'REAL DEFAULT 0'], ['rebooks', 'INTEGER DEFAULT 0']])
+for (const [c, t] of [['hotel_conf_by', 'INTEGER'], ['hotel_conf_at', 'TEXT'], ['hotel_conf_name', 'TEXT'], ['free_cancel_until', 'TEXT'], ['query_json', 'TEXT'], ['residence', 'TEXT'], ['last_watch', 'TEXT'], ['savings', 'REAL DEFAULT 0'], ['rebooks', 'INTEGER DEFAULT 0']])
   if (!bcols.includes(c)) db.exec(`ALTER TABLE bookings ADD COLUMN ${c} ${t}`);
 db.exec(`CREATE TABLE IF NOT EXISTS price_opps (
   id INTEGER PRIMARY KEY, booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,

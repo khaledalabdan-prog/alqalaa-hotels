@@ -346,7 +346,7 @@ async function showDetail(main, scroll = true) {
   const kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
   const wa = (b.customer.phone || '').replace(/[^\d]/g, '');
   const waNum = wa.length === 8 ? '965' + wa : wa;
-  const waText = `${c.name}\nقسيمة حجز فندق ${b.ref}\n${b.hotel.name}\nالدخول: ${shortDate(b.checkin)}${b.hotel.checkinTime ? ' من ' + b.hotel.checkinTime : ''}\nالخروج: ${shortDate(b.checkout)}${b.hotel.checkoutTime ? ' حتى ' + b.hotel.checkoutTime : ''}\nالغرفة: ${b.roomName} · ${b.board}\nرقم تأكيد الفندق: ${b.hotelConf || '—'}`;
+  const waText = `${c.name}\nقسيمة حجز فندق ${b.ref}\n${b.hotel.name}\nالدخول: ${shortDate(b.checkin)}${b.hotel.checkinTime ? ' من ' + b.hotel.checkinTime : ''}\nالخروج: ${shortDate(b.checkout)}${b.hotel.checkoutTime ? ' حتى ' + b.hotel.checkoutTime : ''}\nالغرفة: ${b.roomName} · ${b.board}\nرقم تأكيد الفندق: ${b.hotelConf || 'بانتظار التأكيد'}${b.verifyUrl ? '\nالتحقق من الحجز: ' + b.verifyUrl : ''}`;
   box.innerHTML = `<section class="card" style="border:2px solid var(--ac);display:flex;flex-direction:column;gap:16px">
     <div class="row" style="justify-content:space-between;align-items:center"><div><span class="muted">قسيمة الحجز المختار</span><h2 style="font-size:22px">${b.ref} ${pill(b.status)}</h2></div>
       <div class="row" style="gap:8px">
@@ -354,9 +354,18 @@ async function showDetail(main, scroll = true) {
         <button class="btn g" id="rd">قراءة الحجز من الشركة</button>
         ${can('cancel') && b.status !== 'cancelled' && b.status !== 'failed' ? '<button class="btn d" id="cx">إلغاء الحجز</button>' : ''}
         <button class="btn g" id="x" aria-label="إغلاق القسيمة">×</button></div></div>
+    ${(can('book') || can('voucher')) && b.status !== 'cancelled' && b.status !== 'failed' ? `<form id="hcf" class="row" style="background:var(--soft);border-radius:12px;padding:14px;align-items:flex-end">
+      <div style="flex:1 1 100%;display:flex;gap:10px;align-items:center"><b>تأكيد رقم الحجز من الفندق</b>${b.hotelConf ? `<span class="pill ok">مؤكد</span><span class="muted">${b.hotelConfAt ? 'آخر تحديث ' + esc(b.hotelConfAt) : ''}${b.hotelConfName ? ' · أكّده: ' + esc(b.hotelConfName) : ''}</span>` : '<span class="pill warn">لم يُسجَّل بعد</span>'}</div>
+      <label class="f" style="flex:1 1 220px">رقم التأكيد من الفندق<input name="hotelConf" dir="ltr" value="${esc(b.hotelConf || '')}" placeholder="مثال: 48213977" required></label>
+      <label class="f" style="flex:1 1 220px">اسم الموظف في الفندق (اختياري)<input name="confirmedBy" value="${esc(b.hotelConfName || '')}" placeholder="مثال: Front Office – Ahmed"></label>
+      <button class="btn p" style="flex:0 0 auto">${b.hotelConf ? 'تحديث الرقم' : 'حفظ رقم التأكيد'}</button>
+      <p class="muted" style="flex:1 1 100%;margin:0">بعد الحفظ يظهر الرقم في القسيمة وفي صفحة التحقق مباشرة. وكل تغيير يُسجّل باسم من عدّله.</p></form>` : ''}
     <div class="vcards">
       <article class="card"><div class="vhead"><img src="/logo.jpg" alt=""><div><span class="muted">قسيمة حجز العميل</span><h3>${esc(c.name)}</h3></div></div>
-        ${kv('رقم الحجز', b.ref)}${kv('رقم تأكيد الفندق', esc(b.hotelConf || '—'))}${kv('الفندق', esc(b.hotel.name) + (b.hotel.stars ? ` · ${b.hotel.stars} نجوم` : ''))}${kv('العنوان', esc(b.hotel.address || ''))}
+        <div style="display:flex;gap:14px;align-items:center;background:var(--soft);border-radius:12px;padding:12px;margin-bottom:8px">
+          <div style="background:#fff;padding:6px;border-radius:8px;line-height:0">${qrSvg(b.verifyUrl || b.ref, 3)}</div>
+          <div style="display:flex;flex-direction:column;gap:4px"><b>باركود التحقق</b><span class="muted">يمسحه العميل أو الفندق، ويفتح صفحة تبيّن إن الحجز صحيح وحالته ورقم تأكيد الفندق.</span>${b.verifyUrl ? `<a href="${esc(b.verifyUrl)}" target="_blank" rel="noopener" style="font-size:13px">فتح صفحة التحقق</a>` : ''}</div></div>
+        ${kv('رقم الحجز', b.ref)}${kv('رقم تأكيد الفندق', b.hotelConf ? `<span style="color:var(--ok)">${esc(b.hotelConf)}</span>` : '<span class="pill warn">بانتظار التأكيد من الفندق</span>')}${kv('الفندق', esc(b.hotel.name) + (b.hotel.stars ? ` · ${b.hotel.stars} نجوم` : ''))}${kv('العنوان', esc(b.hotel.address || ''))}
         ${kv('الغرفة والوجبات', esc(b.roomName) + ' · ' + esc(b.board))}${kv('النزلاء', b.guests.map(g => esc(g.first + ' ' + g.last)).join('، '))}
         ${kv('الدخول / الخروج', `${shortDate(b.checkin)} — ${shortDate(b.checkout)} · ${b.nights} ليالٍ`)}${kv('سياسة الإلغاء', esc(b.cancelPolicy))}${kv('المبلغ', money(b.sell))}
         <p class="muted" style="margin:10px 0 0">لا تظهر في هذه القسيمة اسم الشركة المورّدة ولا سعر التكلفة.</p></article>
@@ -368,6 +377,9 @@ async function showDetail(main, scroll = true) {
     </div></section>`;
   if (scroll) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const $ = s => box.querySelector(s);
+  if ($('#hcf')) $('#hcf').onsubmit = async e => { e.preventDefault(); const btn = e.target.querySelector('button'); busy(btn, true);
+    try { await api(`/api/bookings/${b.id}/hotel-conf`, { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); toast('تم حفظ رقم تأكيد الفندق'); showDetail(main, false); }
+    catch (er) { toast(er.message); busy(btn, false); } };
   $('#x').onclick = () => { S.openBooking = null; box.innerHTML = '<div class="empty">اضغط «عرض القسيمة» على أي حجز في الجدول، وتظهر قسائمه هنا.</div>'; main.querySelectorAll('tr.sel').forEach(r => r.classList.remove('sel')); };
   if ($('#pr')) $('#pr').onclick = () => printVoucher(b);
   if ($('#pdf')) $('#pdf').onclick = () => { toast('اختر «حفظ بصيغة PDF» من نافذة الطباعة'); setTimeout(() => printVoucher(b), 400); };
@@ -377,16 +389,16 @@ async function showDetail(main, scroll = true) {
     m.querySelector('#ok').onclick = async e => { busy(e.target, true); try { await api(`/api/bookings/${b.id}/cancel`, { method: 'POST' }); close(); toast('تم إلغاء الحجز'); viewBookings(); } catch (er) { toast(er.message); busy(e.target, false); } };
   });
 }
+function qrSvg(text, cell = 3) { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: cell, margin: 0 }); } catch (e) { return ''; } }
 function printVoucher(b) {
   const c = S.company;
-  let qr = '';
-  try { const q = qrcode(0, 'M'); q.addData(`${b.ref}|${b.hotelConf || ''}|${b.checkin}`); q.make(); qr = q.createSvgTag({ cellSize: 3, margin: 0 }); } catch (e) { }
+  const qr = qrSvg(b.verifyUrl || b.ref, 2);
   const g = (ar, en, v) => `<div><small>${ar} · <span dir="ltr">${en}</span></small><b>${v}</b></div>`;
   let gi = 0;
   document.getElementById('print').innerHTML = `<div class="pv" dir="rtl">
     <header><div style="display:flex;align-items:center;gap:10px"><img src="/logo.jpg" alt=""><div><b style="font-size:17px">${esc(c.name)}</b><div class="muted" dir="ltr" style="text-align:right">${esc(c.nameEn || '')}</div></div></div><div><b style="font-size:19px">قسيمة حجز فندق</b><div class="muted">Hotel Voucher</div></div></header>
-    <div style="display:flex;gap:12px"><div class="bx" style="flex:1"><h4>بيانات الحجز<small>Booking details</small></h4><div class="g">${g('رقم الحجز', 'Booking No.', b.ref)}${g('رقم تأكيد الفندق', 'Hotel Conf.', esc(b.hotelConf || '—'))}${g('تاريخ الإصدار', 'Issued', shortDate(b.createdAt.slice(0, 10)))}${g('الحالة', 'Status', STATUS[b.status]?.[0] || b.status)}</div></div>
-      <div class="bx" style="flex:0 0 110px;text-align:center">${qr}<div class="muted" style="font-size:10px">للتحقق من الحجز</div></div></div>
+    <div style="display:flex;gap:12px"><div class="bx" style="flex:1"><h4>بيانات الحجز<small>Booking details</small></h4><div class="g">${g('رقم الحجز', 'Booking No.', b.ref)}${g('رقم تأكيد الفندق', 'Hotel Conf.', esc(b.hotelConf || 'بانتظار التأكيد'))}${g('تاريخ الإصدار', 'Issued', shortDate(b.createdAt.slice(0, 10)))}${g('الحالة', 'Status', STATUS[b.status]?.[0] || b.status)}</div></div>
+      <div class="bx" style="flex:0 0 110px;text-align:center">${qr}<div class="muted" style="font-size:10px">امسح للتحقق من صحة الحجز<br>Scan to verify</div></div></div>
     <div class="bx"><h4>الفندق<small>Hotel</small></h4><b style="font-size:16px">${esc(b.hotel.name)}</b> ${b.hotel.stars ? `<span class="stars">${'★'.repeat(b.hotel.stars)}</span>` : ''}<div>${esc(b.hotel.address || '')}</div>${b.hotel.phone ? `<div dir="ltr" style="text-align:right">Tel: ${esc(b.hotel.phone)}</div>` : ''}</div>
     <div class="bx"><h4>مدة الإقامة<small>Stay</small></h4><div class="g">${g('الدخول', 'Check-in', longDate(b.checkin) + (b.hotel.checkinTime ? ' · من ' + esc(b.hotel.checkinTime) : ''))}${g('الخروج', 'Check-out', longDate(b.checkout) + (b.hotel.checkoutTime ? ' · حتى ' + esc(b.hotel.checkoutTime) : ''))}${g('الليالي', 'Nights', b.nights)}</div></div>
     <div class="bx"><h4>الغرفة والنزلاء<small>Room &amp; Guests</small></h4><div class="g" style="margin-bottom:8px">${g('نوع الغرفة', 'Room', esc(b.roomName))}${g('الوجبات', 'Board', esc(b.board))}${g('عدد الغرف', 'Rooms', b.rooms.length)}</div>
